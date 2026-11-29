@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   CATEGORIES, categoryFor, daysUntil, expiryStatus, expiryLabel, EXPIRY_SOON_DAYS,
   visibleRecords, validateRecord, CHILD_INFO_FIELDS, groupedChildInfo,
-  isChildInfoEmpty, fmtBytes, searchableFields,
+  isChildInfoEmpty, fmtBytes, searchableFields, purgeSubject, samePurgeSubject,
 } from "../src/logic.js";
 
 const TODAY = "2026-07-19";
@@ -259,5 +259,39 @@ describe("changedChildInfo", () => {
   });
   it("treats a first card as all-new", () => {
     expect(changedChildInfo(undefined, { shoe_size: "4" })).toEqual({ shoe_size: "4" });
+  });
+});
+
+describe("purgeSubject", () => {
+  // The proposer writes record_title, so it can name anything.
+  const purge = { id: "p1", record_id: "r1", record_title: "Old dentist receipt" };
+  const version = (over = {}) => ({ id: "v1", record_id: "r1", version: 1, title: "Custody agreement", ...over });
+
+  it("is the stored record, whatever the proposal calls it", () => {
+    const subject = purgeSubject(purge, [rec({ title: "Custody agreement", version: 1 })], []);
+    expect(subject.current.title).toBe("Custody agreement");
+    expect(subject.earlier).toEqual([]);
+  });
+  it("includes the document a last-minute replace moved out of sight", () => {
+    const subject = purgeSubject(purge, [rec({ title: "Old dentist receipt", version: 2 })],
+      [version(), version({ id: "v9", record_id: "other" })]);
+    expect(subject.earlier.map((v) => v.title)).toEqual(["Custody agreement"]);
+  });
+  it("finds a retired record, which is the only kind the app proposes", () => {
+    expect(purgeSubject(purge, [rec({ retired_at: "2026-11-01" })], [])).not.toBeNull();
+  });
+  it("is null when the record is missing or a read failed", () => {
+    expect(purgeSubject(purge, [rec({ id: "other" })], [])).toBeNull();
+    expect(purgeSubject(purge, [rec()], [], false)).toBeNull();
+    expect(purgeSubject(undefined, [rec()], [])).toBeNull();
+    expect(purgeSubject(purge, null, null)).toBeNull();
+  });
+  it("is the same only while nothing has been replaced", () => {
+    const at = (v, versions = []) => purgeSubject(purge, [rec({ version: v })], versions);
+    expect(samePurgeSubject(at(1), at(1))).toBe(true);
+    expect(samePurgeSubject(at(1), at(2, [version()]))).toBe(false);
+    expect(samePurgeSubject(at(2, [version()]), at(2))).toBe(false);
+    expect(samePurgeSubject(at(1), null)).toBe(false);
+    expect(samePurgeSubject(null, null)).toBe(false);
   });
 });

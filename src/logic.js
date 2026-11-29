@@ -204,6 +204,33 @@ export function purgeStateFor(recordId, purgeRows) {
 }
 
 /**
+ * What a deletion proposal would really destroy: the record as it is now, and
+ * every earlier version of it. Null when that cannot be shown in full.
+ * → { current, earlier: [] } | null
+ *
+ * Found by `record_id`, never described by the proposal's own `record_title`:
+ * the parent proposing writes that, and it can name anything. The earlier
+ * versions count as much as the current one, because a document replaced just
+ * before the proposal is now one of them.
+ *
+ * `complete` is false when a read failed: the rows on the page may then be old
+ * or missing, and agreeing cannot be undone.
+ */
+export function purgeSubject(purge, records, versionRows, complete = true) {
+  const record = complete && purge ? (records ?? []).find((r) => r.id === purge.record_id) : null;
+  if (!record) return null;
+  const [current, ...earlier] = versionsOf(record, versionRows);
+  return { current, earlier };
+}
+
+/** Whether two subjects are the same documents. Every replace adds a version. */
+export function samePurgeSubject(a, b) {
+  return !!a && !!b && a.current.id === b.current.id
+    && Number(a.current.version ?? 1) === Number(b.current.version ?? 1)
+    && a.earlier.length === b.earlier.length;
+}
+
+/**
  * The child-info fields whose value actually changed. A replace that changes
  * nothing is refused by the hub (and rightly — it would burn a version and
  * claim an edit nobody made), so the editor asks this before it sends.

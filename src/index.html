@@ -106,7 +106,7 @@
     import {
       CATEGORIES, categoryFor, expiryStatus, expiryLabel, visibleRecords,
       validateRecord, CHILD_INFO_FIELDS, groupedChildInfo, isChildInfoEmpty, fmtBytes, searchableFields,
-      liveRecords, retiredRecords, versionsOf, purgeStateFor, changedChildInfo, childInfoLanded, outcomeUnknown,
+      liveRecords, retiredRecords, versionsOf, purgeStateFor, purgeSubject, samePurgeSubject, changedChildInfo, childInfoLanded, outcomeUnknown,
       failureLine, uploadFailureLine,
     } from "./logic.js";
 
@@ -405,16 +405,52 @@
       return purges.filter(p => p.status === "pending");
     }
 
+    /** The record a proposal would destroy, as it is stored now. Never
+     *  `p.record_title`, which the parent proposing wrote: see purgeSubject. */
+    const subjectOf = (p) => purgeSubject(p, records, recordVersions, !loadFailed);
+
+    /** One document a proposal would destroy, with a link to open it. */
+    function purgeItem(v, label) {
+      const who = v.child_id ? memberName(v.child_id) : "Whole family";
+      return `<div class="rec-meta" style="margin-top:4px">${esc(label)}: <strong>${esc(v.title ?? "Untitled")}</strong>
+        · ${esc(categoryFor(v.category).label)} · ${esc(who)} · ${v.file_id
+          ? `<a href="${esc(FILES.url(v.file_id))}" target="_blank" rel="noopener">Open file ↗</a>` : "no file"}${
+        v.expires_on ? ` · expires ${esc(v.expires_on)}` : ""}</div>${
+        // A record can have no file: its note is then the whole document.
+        v.note ? `<div class="rec-note">${esc(v.note)}</div>` : ""}`;
+    }
+
     function purgeBanner(p) {
+      const subject = subjectOf(p);
+      if (!subject) {
+        return `
+        <div class="card" style="border-color:#fca5a5">
+          <strong>A permanent deletion is proposed</strong>
+          <div class="rec-meta" style="margin-top:4px" role="alert">The record it would delete couldn’t be loaded, so
+            you can’t agree to it here. Reload the page to try again.</div>
+          ${canWrite() ? `<div class="rec-actions">
+            <button class="btn btn-sm" data-purge-decline="${esc(p.id)}">Decline</button>
+          </div>` : ""}
+        </div>`;
+      }
+      const { current, earlier } = subject;
+      // A live record can still be replaced, and a saved agreement would cover
+      // whatever replaced it. A retired one cannot change. The app only ever
+      // proposes a retired one, so this proposal was not made here.
+      const frozen = !!current.retired_at;
       return `
         <div class="card" style="border-color:#fca5a5">
-          <strong>Destroy “${esc(p.record_title ?? "a record")}” permanently?</strong>
-          <div class="rec-meta" style="margin-top:4px">This deletes the record and its file for good, ahead of the
-            retention window. It takes both parents; if you are the one who proposed it, your agreement is already
+          <strong>Destroy “${esc(current.title)}” permanently?</strong>
+          ${purgeItem(current, "Now")}
+          ${earlier.map(v => purgeItem(v, `Earlier version ${v.version ?? 1}`)).join("")}
+          <div class="rec-meta" style="margin-top:4px">This deletes everything listed above for good, files
+            included, ahead of the retention window. Check each one before you agree. It takes both parents; if you are the one who proposed it, your agreement is already
             recorded.</div>
-          ${p.reason ? `<div class="rec-note">${esc(p.reason)}</div>` : ""}
+          ${p.reason ? `<div class="rec-note">Reason given by ${esc(memberName(p.proposed_by))}: ${esc(p.reason)}</div>` : ""}
+          ${frozen ? "" : `<div class="rec-meta" style="margin-top:8px" role="alert">This record is still in use, so it can
+            still change. It has to be retired before you can agree to destroy it.</div>`}
           ${canWrite() ? `<div class="rec-actions">
-            <button class="btn btn-sm btn-danger" data-purge-sign="${esc(p.id)}">Agree to destroy</button>
+            ${frozen ? `<button class="btn btn-sm btn-danger" data-purge-sign="${esc(p.id)}">Agree to destroy</button>` : ""}
             <button class="btn btn-sm" data-purge-decline="${esc(p.id)}">Decline</button>
           </div>` : ""}
         </div>`;
@@ -781,11 +817,26 @@
     }
 
     async function onSignPurge(id, agreed) {
-      const row = purges.find(p => p.id === id);
-      if (agreed && !await hubConfirm(
-        `Agree to destroy “${row?.record_title ?? "this record"}” for good? Once you both agree it cannot be recovered.`,
-        { confirmLabel: "Agree to destroy" },
-      )) return;
+      if (agreed) {
+        const shown = subjectOf(purges.find(p => p.id === id));
+        if (!shown?.current.retired_at) { hubAlert("The record this would delete couldn’t be loaded. Reload the page to try again."); return; }
+        const n = shown.earlier.length;
+        if (!await hubConfirm(
+          `Agree to destroy “${shown.current.title}”${n ? ` and its ${n} earlier version${n === 1 ? "" : "s"}` : ""} for good? Once you both agree it cannot be recovered.`,
+          { confirmLabel: "Agree to destroy" },
+        )) return;
+        // Read again after the answer, not before it: the record can be
+        // replaced for as long as the page or the question stays open.
+        await loadData();
+        const now = subjectOf(purges.find(p => p.id === id));
+        if (!samePurgeSubject(shown, now)) {
+          render();
+          hubAlert(now
+            ? "This record has changed since you opened it, so nothing was agreed. Check it and try again."
+            : "The record this would delete couldn’t be loaded, so nothing was agreed. Try again.");
+          return;
+        }
+      }
       try {
         await signPurge(id, agreed);
         await loadData();
